@@ -5,6 +5,7 @@ All notable changes to ALICE-DB will be documented in this file.
 ## [Unreleased]
 
 ### Security
+- 依存: lock の alice-crypto を main 3158366 (0.7.1) に上げ、curve25519-dalek 4.1.3 (RUSTSEC-2026-0620) を 5.1.0 にした (x25519-dalek 3.0.0) lock のみの変更
 - `SSTable` の record の終端 (位置 + header 9 byte + key と value の長さ + CRC 4 byte) を `usize` の加算で求めていたので、32 bit target (wasm32) では長さ 2 つ (各 `u32`) の和が wrap して境界の検査を通り、続く slice で panic しえた 検査つき加算にし、溢れる record は corrupt (`InvalidData`) として拒む (`open` / `open_mmap` の両方)
 - `DataSegment::read_from` は stream の先頭の長さ (u64) の分を読む前に確保していた (2^62 と書いた stream で process が abort) 届いた分だけ伸ばし、足りなければ `UnexpectedEof`
 - `SSTable` を開く時、header が申告する record 数の領域を検査せずに確保していた (1 record の file に 2^40 と書くと数十 TB を要求し、overcommit しない環境では process が abort) 確保は本体が持てる数 (records section の長さ / 最小 record 長 13 byte) までにし、申告と本体の数の不一致は従来どおり corrupt として拒む 未対応の版の error は読める範囲を 1 to 5 と言う (これまで 1 to 4)

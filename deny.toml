@@ -19,21 +19,11 @@ db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 version = 2
 yanked = "deny"
+# cargo-deny 0.22 checks unmaintained advisories only for workspace crates by default: "all" keeps the
+# transitive ones checked on every version, so the ignores below stay live
+unmaintained = "all"
+unused-ignored-advisory = "deny"
 ignore = [
-    # rkyv 0.7 Rc/Arc archive validation OOB (RUSTSEC-2026-0235): archived 型に Rc/Arc 無し = 非該当
-    "RUSTSEC-2026-0235",
-    # paste 1.0.15 unmaintained (pyo3-macros / bytemuck transitive)
-    "RUSTSEC-2024-0436",
-    # ttf-parser unmaintained (font 描画系 transitive、alice-db 直接無使用だが transitive 出現時 guard)
-    "RUSTSEC-2026-0192",
-    # proc-macro-error unmaintained (macro 系 transitive)
-    "RUSTSEC-2024-0370",
-    # instant unmaintained (時刻系 transitive)
-    "RUSTSEC-2024-0384",
-    # derivative unmaintained (macro 系 transitive)
-    "RUSTSEC-2024-0388",
-    # yaml-rust unmaintained (config 系 transitive)
-    "RUSTSEC-2024-0320",
 ]
 
 # ---------------------------------------------------------------------------

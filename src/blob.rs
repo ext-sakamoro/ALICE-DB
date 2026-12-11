@@ -1868,6 +1868,10 @@ impl BlobStorage {
     /// `Ok` and the failure is kept here; the WAL keeps the data. While a failure is kept, every write
     /// is refused before anything of it is written (an `Err` naming the failure), so no caller keeps
     /// writing unaware; taking it here, or a [`Self::flush_to_sstable`] that succeeds, lets writes in again.
+    ///
+    /// The failure belongs to this handle and its clones: another handle of the same store (a second
+    /// [`Self::open_shared`] in this process, or another process) does not see it and keeps writing, and
+    /// the WAL still holds every committed record.
     #[cfg(feature = "fs")]
     #[must_use]
     pub fn take_flush_error(&self) -> Option<io::Error> {

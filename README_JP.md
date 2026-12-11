@@ -186,6 +186,7 @@ index に入れる `law_pointers_by_id` は 1 つの識別子に対する `(name
 blob store は時系列でない値の層で、その上に次を持ちます
 
 - `BlobStorage::write_batch`: batch の全操作を全部か無しかで適用します (WAL の 1 record、checksum は 1 つ)
+- `Ok` を返した書き込みは commit 済みです その後の自動 flush が失敗しても書き込みは `Ok` を返し、失敗は `BlobStorage::take_flush_error` で取り出します 取り出すか `flush_to_sstable` が成功するまで、次の書き込みは何も書かずに断られます (commit した batch を 2 度入れない)
 - `BlobStorage::scan_range`: 2 つの bound の間の生きた entry を、どちらの向きでも上限つきで返します
 - `BlobStorage::open_existing_read_only`: writer と並べて store の 1 つの時点を読みます 何も作らず lock も取らず、entry は process の中に保持します
 - `table::Table`: 一意と非一意の index を持つ行で、行と index は一緒に変わります `table::SealedTable` (feature `crypto`) は値を file に届く前に封じます 主キーと index の key は封じません 削除した値は次の compaction で store の file から消えますが、copy-on-write や flash の機器では古い block が残ることがあります 読めなくする必要がある値は封じた table に置き、鍵を退役させてください

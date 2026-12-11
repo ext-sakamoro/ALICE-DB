@@ -148,6 +148,7 @@ All notable changes to ALICE-DB will be documented in this file.
 - **破壊的:** `segment::compress_residual` (識別子を持たない加算の残差を書く 0.2.0-beta.2 の形式) を削除した 0.2.0-beta.2 以降 crate 内の呼び出しは試験だけで、識別子の無い残差を新たに書く経路を残さないため 残差は `compress_residual_xor` で書く
 
 ### Fixed
+- blob: 書き込みが WAL に入った後の自動 flush / compaction の失敗で、`put` / `delete` / `write_batch` / `transact` が `Err` を返していた (共有の store では lease の中の flush も同じ) 呼び出し側は書けていないと読んで再試行し、冪等でない batch (読んで足す更新) が 2 回入りえた commit した書き込みは `Ok` を返し (`transact` は値も返す)、後の失敗は `BlobStorage::take_flush_error` で取り出す 失敗を持っている間は次の書き込みを何も書かずに `Err` で断り、取り出すか `flush_to_sstable` が成功すると書き込みを受け付ける 試験 `tests/blob_flush_after_commit.rs` (flush の途中の crash point で、transaction の値が返ること・断られた書き込みが何も書かないこと・開き直して counter が 1 回だけ増えていること、共有の store も同じ) 元の `?` に戻す変異・断らない変異・成功した flush で消さない変異が red
 - `sync_writes` の時、segment の file の fsync は読み取り専用で開き直した handle で行っていたため、Windows では毎回 os error 5 (`FlushFileBuffers` は書き込み権のある handle が要る) で失敗していた 書いた handle で fsync する
 - 時系列の WAL の再生 (open) は、再生した点を segment に書いた後に index を保存せずに WAL を空にしていたため、次の flush までに落ちると点が失われた (segment の file はあるが index に無く、WAL は空) 再生した segment の file を fsync し、index を丸ごと書いて fsync し、directory を fsync してから WAL を空にする
 - index の保存は `index.alice` をその場で書き直していたので、途中で落ちると壊れた index が残った `index.alice.tmp` に書いて rename で置き換え、`sync_writes` (再生では常に) の時は file と directory を fsync する

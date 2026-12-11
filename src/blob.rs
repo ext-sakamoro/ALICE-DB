@@ -501,6 +501,10 @@ pub struct BlobStorage {
     /// Set by [`Self::open_shared`]: every operation takes the lease
     #[cfg(feature = "fs")]
     shared: Option<Arc<Shared>>,
+    /// The first flush or compaction that failed after a write was already committed, kept for
+    /// [`Self::take_flush_error`] instead of being returned by that write (shared by the clones of a handle)
+    #[cfg(feature = "fs")]
+    flush_error: Arc<parking_lot::Mutex<Option<io::Error>>>,
 }
 
 impl BlobStorage {
@@ -694,6 +698,7 @@ impl BlobStorage {
             next_sstable_seq: Arc::new(parking_lot::Mutex::new(next_seq)),
             wal_recovery,
             shared: None,
+            flush_error: Arc::default(),
         })
     }
 
@@ -907,7 +912,10 @@ impl BlobStorage {
             view.bytes = projected;
         }
         if size >= self.wal_flush_threshold_bytes {
-            self.shared_flush(shared, &lease)?;
+            // the batch is committed (in the WAL and applied): a failed flush is kept, not returned
+            if let Err(e) = self.shared_flush(shared, &lease) {
+                self.keep_flush_error(e);
+            }
         }
         Ok(())
     }
@@ -1020,6 +1028,16 @@ impl BlobStorage {
     /// error.
     #[cfg(feature = "fs")]
     pub fn flush_to_sstable(&self) -> io::Result<()> {
+        let flushed = self.flush_to_sstable_once();
+        if flushed.is_ok() {
+            // the WAL is rolled: an earlier kept failure no longer stands for data that is only in the WAL
+            self.flush_error.lock().take();
+        }
+        flushed
+    }
+
+    #[cfg(feature = "fs")]
+    fn flush_to_sstable_once(&self) -> io::Result<()> {
         crate::blob_txn::refuse_nested(self)?;
         if let Some(shared) = &self.shared {
             let _gate = self.write_gate.write();
@@ -1321,7 +1339,8 @@ impl BlobStorage {
     /// failure the in-memory state is left untouched.
     ///
     /// # Errors
-    /// Returns `io::Error` if the WAL append fails.
+    /// Returns `io::Error` if the WAL append fails; nothing is written then. A flush or compaction that fails after the record is committed does not
+    /// make this return `Err`; it is kept for [`Self::take_flush_error`].
     pub fn put(&self, key: &[u8], value: &[u8]) -> io::Result<()> {
         crate::blob_txn::refuse_nested(self)?;
         #[cfg(feature = "fs")]
@@ -1349,7 +1368,7 @@ impl BlobStorage {
             guard.insert(key.to_vec(), stored);
         }
         #[cfg(feature = "fs")]
-        self.maybe_auto_flush()?;
+        self.settle_auto_flush();
         Ok(())
     }
 
@@ -1511,6 +1530,17 @@ impl BlobStorage {
                 "this blob store was opened read-only",
             ));
         }
+        // a flush that failed after an earlier write committed is not lost from view: every write is
+        // refused, before anything of it is written, until the failure is taken or a flush succeeds
+        if let Some(e) = self.flush_error.lock().as_ref() {
+            return Err(io::Error::new(
+                e.kind(),
+                format!(
+                    "an automatic flush failed after an earlier write committed ({e}); writes are refused until \
+                     take_flush_error() is called or flush_to_sstable() succeeds"
+                ),
+            ));
+        }
         Ok(())
     }
 
@@ -1646,7 +1676,9 @@ impl BlobStorage {
     /// Within a batch a later operation on a key wins. An empty batch writes nothing.
     ///
     /// # Errors
-    /// Returns `io::Error` if the WAL append fails; nothing is applied then.
+    /// Returns `io::Error` if the WAL append fails; nothing is applied then. `Ok` means the batch is
+    /// committed: a flush or compaction that fails after it does not make this return `Err` (a caller
+    /// that retried would apply a committed batch twice); it is kept for [`Self::take_flush_error`].
     pub fn write_batch(&self, batch: &WriteBatch) -> io::Result<()> {
         crate::blob_txn::refuse_nested(self)?;
         {
@@ -1654,7 +1686,7 @@ impl BlobStorage {
             self.apply_batch(batch)?;
         }
         #[cfg(feature = "fs")]
-        self.maybe_auto_flush()?;
+        self.settle_auto_flush();
         Ok(())
     }
 
@@ -1672,7 +1704,8 @@ impl BlobStorage {
     ///
     /// # Errors
     /// Whatever `f` returns; `Deadlock` ([`NestedTransaction`]) when called from inside a transaction of this
-    /// store; as [`Self::write_batch`] for the batch; for a shared store, `TimedOut` ([`WriterBusy`]) when
+    /// store; as [`Self::write_batch`] for the batch (`Ok` carries `f`'s value once the batch is committed,
+    /// whatever a flush after it does); for a shared store, `TimedOut` ([`WriterBusy`]) when
     /// another process held the lease past the wait.
     pub fn transact<T>(
         &self,
@@ -1713,7 +1746,7 @@ impl BlobStorage {
         };
         #[cfg(feature = "fs")]
         if out.is_ok() {
-            self.maybe_auto_flush()?;
+            self.settle_auto_flush();
         }
         out
     }
@@ -1782,7 +1815,8 @@ impl BlobStorage {
     /// Returns `io::Error` if the WAL append fails. The infallible
     /// alpha-1 signature (`fn delete(&self, &[u8])`) was widened to
     /// `Result` in alpha-2 to surface WAL failures instead of dropping
-    /// them silently.
+    /// them silently. A flush or compaction that fails after the record is committed does not
+    /// make this return `Err`; it is kept for [`Self::take_flush_error`].
     pub fn delete(&self, key: &[u8]) -> io::Result<()> {
         crate::blob_txn::refuse_nested(self)?;
         #[cfg(feature = "fs")]
@@ -1802,13 +1836,47 @@ impl BlobStorage {
             guard.insert(key.to_vec(), BlobValue::Tombstone);
         }
         #[cfg(feature = "fs")]
-        self.maybe_auto_flush()?;
+        self.settle_auto_flush();
         Ok(())
+    }
+
+    /// The automatic flush after a committed write: a failure is kept for [`Self::take_flush_error`]
+    /// and the write still reports success, because its record is already in the WAL and a retry
+    /// of a write that did commit would apply it twice.
+    #[cfg(feature = "fs")]
+    fn settle_auto_flush(&self) {
+        if let Err(e) = self.maybe_auto_flush() {
+            self.keep_flush_error(e);
+        }
+    }
+
+    /// Keep the first failed flush until it is taken.
+    #[cfg(feature = "fs")]
+    fn keep_flush_error(&self, e: io::Error) {
+        let mut slot = self.flush_error.lock();
+        if slot.is_none() {
+            *slot = Some(e);
+        }
+    }
+
+    /// The first automatic flush or compaction that failed after a write had already committed, if
+    /// any, removed from the store (a second call returns `None` until another one fails).
+    ///
+    /// A write (`put`, `delete`, [`Self::write_batch`], [`Self::transact`]) that returns `Ok` is
+    /// committed: its record is in the WAL and the next open replays it. When the store then rolls
+    /// its WAL into an `SSTable` and that fails (a full disk, an I/O error), the write still returns
+    /// `Ok` and the failure is kept here; the WAL keeps the data. While a failure is kept, every write
+    /// is refused before anything of it is written (an `Err` naming the failure), so no caller keeps
+    /// writing unaware; taking it here, or a [`Self::flush_to_sstable`] that succeeds, lets writes in again.
+    #[cfg(feature = "fs")]
+    #[must_use]
+    pub fn take_flush_error(&self) -> Option<io::Error> {
+        self.flush_error.lock().take()
     }
 
     /// If the WAL has grown past the configured threshold, roll the
     /// current in-memory state into a fresh `SSTable` and truncate the
-    /// WAL. Called at the tail of every successful `put` / `delete`.
+    /// WAL. Called through [`Self::settle_auto_flush`] after every committed write.
     ///
     /// Cheap when the WAL is small: a single `metadata` syscall. A
     /// pathological workload that hovers just under the threshold

@@ -209,6 +209,7 @@ is not a deduplication key.
 The blob store is the layer for values that are not a time series. On it:
 
 - `BlobStorage::write_batch`: every operation of a batch takes effect or none does (one WAL record, one checksum).
+- A write that returns `Ok` is committed. If the automatic flush after it fails, the write still returns `Ok`; the failure is kept for `BlobStorage::take_flush_error`, and later writes are refused (nothing written) until it is taken or `flush_to_sstable` succeeds, so a committed batch is never retried twice.
 - `BlobStorage::scan_range`: live entries between two bounds, either direction, with a limit.
 - `BlobStorage::open_existing_read_only`: one moment of a store, beside its writer. It creates and locks nothing, and holds the entries in memory.
 - `table::Table`: rows with unique and non-unique indexes, changed together. `table::SealedTable` (feature `crypto`) seals values before they reach a file; primary keys and index keys are not sealed. A deleted value leaves the store's files at the next compaction, but on a copy-on-write or flash device its old blocks may survive: a value that must become unreadable belongs in a sealed table, with its key retired.
